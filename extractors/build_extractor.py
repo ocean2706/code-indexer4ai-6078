@@ -33,6 +33,8 @@ BUILD_FILENAMES = {
     "default.nix": "nix",
     "pyproject.toml": "python",
     "setup.py": "python",
+    "requirements.txt": "python_reqs",
+    "Pipfile": "python",
     "package.json": "npm",
     "pnpm-workspace.yaml": "pnpm",
     "turbo.json": "turborepo",
@@ -77,6 +79,13 @@ def extract_build_file(base_root: Path, file_path: Path) -> list[tuple[str, str,
     elif tool in ("cargo", "python"):
         for m in re.finditer(r"(?m)^([A-Za-z0-9_-]+)\s*=", text):
             rows.append((rel, tool, "key_or_dep", m.group(1).strip()))
+    elif tool == "python_reqs":
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line and not line.startswith("-"):
+                pkg = re.split(r"[=<>!~\[\s]", line, 1)[0].strip()
+                if pkg:
+                    rows.append((rel, tool, "dep", pkg))
     elif tool == "cmake":
         for m in re.finditer(r"(?:find_package|add_executable|add_library)\(\s*([^\s\)]+)", text):
             rows.append((rel, tool, "target_or_pkg", m.group(1).strip()))
