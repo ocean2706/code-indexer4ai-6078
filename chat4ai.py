@@ -68,6 +68,23 @@ def answer_query(query: str) -> str:
         if rows:
             return "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
 
+    # 4. Man-page / command parameters intent
+    m_man = re.search(r"(?:parameters|options|flags|man)\s+(?:for|of|does\s+)?([a-z0-9._-]+)", q) or re.search(
+        r"([a-z0-9._-]+)\s+(?:have|parameters|options|flags)", q
+    )
+    if m_man and (DUCK_DIR / "man_kb.duckdb").exists():
+        cmd = m_man.group(1)
+        if cmd not in ("what", "which", "does", "do", "have"):
+            con = duckdb.connect(str(DUCK_DIR / "man_kb.duckdb"), read_only=True)
+            row = con.execute(
+                "SELECT name, section, package, content FROM man_pages WHERE name = ? AND section IN ('1', '8') LIMIT 1",
+                (cmd,),
+            ).fetchone()
+            con.close()
+            if row:
+                lines = [l for l in (row[3] or "").splitlines() if l.strip()][:30]
+                return f"[Source: man_kb.duckdb — {row[0]}({row[1]}) from {row[2]}]\n" + "\n".join(lines)
+
     return search_summaries(query)
 
 
