@@ -1,4 +1,4 @@
-"""Build-system metadata extractor (Autoconf, Maven, Gradle, Cargo, CMake, Meson)."""
+"""Build-system metadata extractor (Autoconf, Maven, Gradle, Cargo, CMake, Meson, AOSP, Mozilla, Kernel, BSD, Bazel, Nix, Python, Node, Go)."""
 
 import re
 from pathlib import Path
@@ -8,12 +8,30 @@ BUILD_FILENAMES = {
     "configure.in": "autoconf",
     "Makefile.am": "automake",
     "Makefile": "make",
+    "BSDmakefile": "bsdmake",
+    "Kbuild": "kbuild",
+    "Kconfig": "kconfig",
     "pom.xml": "maven",
     "build.gradle": "gradle",
     "build.gradle.kts": "gradle",
     "Cargo.toml": "cargo",
     "CMakeLists.txt": "cmake",
     "meson.build": "meson",
+    "Android.bp": "soong",
+    "Android.mk": "ndk_make",
+    "moz.build": "mozbuild",
+    "moz.configure": "mozconfigure",
+    "BUILD": "bazel",
+    "BUILD.bazel": "bazel",
+    "WORKSPACE": "bazel",
+    "build.ninja": "ninja",
+    "SConstruct": "scons",
+    "flake.nix": "nix",
+    "default.nix": "nix",
+    "pyproject.toml": "python",
+    "setup.py": "python",
+    "package.json": "npm",
+    "go.mod": "gomod",
 }
 
 
@@ -36,7 +54,7 @@ def extract_build_file(base_root: Path, file_path: Path) -> list[tuple[str, str,
             rows.append((rel, tool, "artifact", m.group(1).strip()))
         for m in re.finditer(r"<module>([^<]+)</module>", text):
             rows.append((rel, tool, "module", m.group(1).strip()))
-    elif tool == "cargo":
+    elif tool in ("cargo", "python"):
         for m in re.finditer(r"(?m)^([A-Za-z0-9_-]+)\s*=", text):
             rows.append((rel, tool, "key_or_dep", m.group(1).strip()))
     elif tool == "cmake":
@@ -47,6 +65,18 @@ def extract_build_file(base_root: Path, file_path: Path) -> list[tuple[str, str,
             rows.append((rel, tool, "dep", m.group(1).strip()))
     elif tool == "meson":
         for m in re.finditer(r"dependency\(\s*['\"]([^'\"]+)['\"]", text):
+            rows.append((rel, tool, "dep", m.group(1).strip()))
+    elif tool == "soong":
+        for m in re.finditer(r"name:\s*\"([^\"]+)\"", text):
+            rows.append((rel, tool, "module", m.group(1).strip()))
+    elif tool == "kconfig":
+        for m in re.finditer(r"(?m)^(?:menu)?config\s+([A-Za-z0-9_]+)", text):
+            rows.append((rel, tool, "config", m.group(1).strip()))
+    elif tool == "bazel":
+        for m in re.finditer(r"name\s*=\s*\"([^\"]+)\"", text):
+            rows.append((rel, tool, "target", m.group(1).strip()))
+    elif tool == "gomod":
+        for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9.\-_/]+)\s+v[0-9]", text):
             rows.append((rel, tool, "dep", m.group(1).strip()))
 
     return rows
