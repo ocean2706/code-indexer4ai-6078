@@ -1,130 +1,145 @@
 #!/usr/bin/env python3
-"""chat4ai — Deterministic Q&A / LUIS-like chat over duck4ai/ summaries and DuckDB KBs."""
+"""chat4ai — True LUIS (Intent+Entity NLU) + QnA Maker (TF-IDF/BM25) over duck4ai/."""
 
 import argparse
+import json
 import re
 from pathlib import Path
 
 import duckdb
+from rapidfuzz import process
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.svm import LinearSVC
 
 DUCK_DIR = Path("duck4ai")
+DATA_DIR = DUCK_DIR / "additional-ai-data"
+
+INTENT_TRAINING = [
+    ("what packages are not in debian and are in kali linux", "pkg_diff"),
+    ("compare packages between kali and debian", "pkg_diff"),
+    ("which packages are missing from debian", "pkg_diff"),
+    ("what parameters does ls have", "man_lookup"),
+    ("show man page for tar", "man_lookup"),
+    ("what options and flags does grep support", "man_lookup"),
+    ("what is error 519", "error_lookup"),
+    ("meaning of errno 22", "error_lookup"),
+    ("what does http status 403 mean", "error_lookup"),
+    ("what service uses port 443", "port_lookup"),
+    ("which protocol is on port 22", "port_lookup"),
+    ("explain ventoy_get_disk_guid", "qna_search"),
+    ("how does guacamole protocol work", "qna_search"),
+    ("summarize grub2_kb", "qna_search"),
+]
 
 
-def resolve_pkg_db(query: str) -> list[tuple[str, Path]]:
-    q = query.lower()
-    dbs = []
-    for p in sorted(DUCK_DIR.glob("*.pkginfo.duckdb")):
-        key = p.name.split(".")[0].replace("-linux", "")
-        if key in q:
-            dbs.append((key, p))
-    return dbs
+class LuisNLU:
+    def __init__(self):
+        texts = [t for t, _ in INTENT_TRAINING]
+        labels = [y for _, y in INTENT_TRAINING]
+        self.vec = TfidfVectorizer(ngram_range=(1, 2))
+        X = self.vec.fit_transform(texts)
+        self.clf = LinearSVC()
+        self.clf.fit(X, labels)
+
+    def predict(self, query: str) -> str:
+        return self.clf.predict(self.vec.transform([query.lower()]))[0]
+
+
+class QnAEngine:
+    def __init__(self):
+        self.docs: list[str] = []
+        self.sources: list[str] = []
+        for p in (DUCK_DIR / "summaries").rglob("*.md"):
+            self.docs.append(p.read_text(encoding="utf-8", errors="replace"))
+            self.sources.append(str(p.relative_to(DUCK_DIR)))
+        self.vec = TfidfVectorizer(stop_words="english", max_features=20000)
+        self.matrix = self.vec.fit_transform(self.docs) if self.docs else None
+
+    def query(self, text: str, top_k: int = 3) -> str:
+        if self.matrix is None:
+            return "No QnA summaries indexed."
+        q_vec = self.vec.transform([text])
+        sims = cosine_similarity(q_vec, self.matrix).flatten()
+        top_idx = sims.argsort()[::-1][:top_k]
+        hits = [(sims[i], self.sources[i], self.docs[i]) for i in top_idx if sims[i] > 0.05]
+        if not hits:
+            return "No confident QnA match found."
+        return "\n".join(
+            f"[{src} | score={score:.2f}]\n" + "\n".join(doc.splitlines()[:6])
+            for score, src, doc in hits
+        )
+
+
+NLU = LuisNLU()
+QNA = QnAEngine()
 
 
 def answer_query(query: str) -> str:
-    q = query.lower().strip()
+    intent = NLU.predict(query)
+    q = query.lower()
 
-    # 1. Package diff intent: "not in X and are in Y" / "in Y but not in X"
-    if "package" in q and ("not in" in q or "diff" in q or "missing" in q):
-        dbs = resolve_pkg_db(q)
-        if len(dbs) >= 2:
-            # Determine which DB is excluded ("not in <name>")
+    if intent == "pkg_diff":
+        dbs = [(p.name.split(".")[0].replace("-linux", ""), p) for p in sorted(DUCK_DIR.glob("*.pkginfo.duckdb"))]
+        matched = [p for k, p in dbs if k in q]
+        if len(matched) >= 2:
             m_not = re.search(r"not in\s+([a-z0-9_-]+)", q)
-            excl_name = m_not.group(1) if m_not else dbs[0][0]
-            excl_db = next((p for k, p in dbs if excl_name in k), dbs[0][1])
-            incl_db = next((p for k, p in dbs if p != excl_db), dbs[1][1])
-
+            excl_name = m_not.group(1) if m_not else ""
+            excl_db = next((p for k, p in dbs if excl_name and excl_name in k), matched[0])
+            incl_db = next((p for p in matched if p != excl_db), matched[1])
             con = duckdb.connect(":memory:")
             con.execute(f"ATTACH '{incl_db}' AS inc (READ_ONLY)")
             con.execute(f"ATTACH '{excl_db}' AS exc (READ_ONLY)")
             rows = con.execute(
                 "SELECT i.name, i.version, i.summary FROM inc.packages i "
-                "LEFT JOIN exc.packages e ON i.name = e.name "
-                "WHERE e.name IS NULL ORDER BY i.name"
+                "LEFT JOIN exc.packages e ON i.name = e.name WHERE e.name IS NULL ORDER BY i.name"
             ).fetchall()
             con.close()
-            preview = "\n".join(f"  - {n} ({v}): {(s or '')[:80]}" for n, v, s in rows[:20])
-            return (
-                f"[Source: {incl_db.name} vs {excl_db.name}]\n"
-                f"Found {len(rows)} packages in {incl_db.stem} not in {excl_db.stem}. First 20:\n{preview}"
-            )
+            preview = "\n".join(f"  - {n} ({v}): {(s or '')[:80]}" for n, v, s in rows[:15])
+            return f"[LUIS: pkg_diff | {incl_db.stem} vs {excl_db.stem}] {len(rows)} packages:\n{preview}"
 
-    # 2. Error code intent
-    m_err = re.search(r"(?:error|errno|code)\s+(\d+)", q)
-    if m_err:
-        code = int(m_err.group(1))
-        con = duckdb.connect(str(DUCK_DIR / "additional-ai-data/error_codes.duckdb"), read_only=True)
-        rows = con.execute("SELECT domain, code, name, description FROM error_codes WHERE code = ?", (code,)).fetchall()
-        con.close()
-        if rows:
-            return "\n".join(f"[{d}] {c} ({n}): {desc}" for d, c, n, desc in rows)
-
-    # 3. Port lookup intent
-    m_port = re.search(r"port\s+(\d+)", q)
-    if m_port:
-        port = m_port.group(1)
-        con = duckdb.connect(str(DUCK_DIR / "reference_kb.duckdb"), read_only=True)
-        rows = con.execute("SELECT service, port, protocol, description FROM iana_ports WHERE port = ? LIMIT 10", (port,)).fetchall()
-        con.close()
-        if rows:
-            return "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
-
-    # 4. Man-page / command parameters intent
-    m_man = re.search(r"(?:parameters|options|flags|man)\s+(?:for|of|does\s+)?([a-z0-9._-]+)", q) or re.search(
-        r"([a-z0-9._-]+)\s+(?:have|parameters|options|flags)", q
-    )
-    if m_man and (DUCK_DIR / "man_kb.duckdb").exists():
-        cmd = m_man.group(1)
-        if cmd not in ("what", "which", "does", "do", "have"):
+    if intent == "man_lookup" and (DUCK_DIR / "man_kb.duckdb").exists():
+        tokens = [t for t in re.findall(r"[a-z0-9._-]+", q) if t not in {"what", "parameters", "does", "have", "man", "page", "for", "options", "flags", "show", "support"}]
+        if tokens:
             con = duckdb.connect(str(DUCK_DIR / "man_kb.duckdb"), read_only=True)
-            row = con.execute(
-                "SELECT name, section, package, content FROM man_pages WHERE name = ? AND section IN ('1', '8') LIMIT 1",
-                (cmd,),
-            ).fetchone()
+            names = [r[0] for r in con.execute("SELECT DISTINCT name FROM man_pages WHERE section IN ('1','8')").fetchall()]
+            best = process.extractOne(tokens[-1], names)
+            if best and best[1] >= 80:
+                row = con.execute("SELECT name, section, package, content FROM man_pages WHERE name = ? LIMIT 1", (best[0],)).fetchone()
+                con.close()
+                if row:
+                    return f"[LUIS: man_lookup | {row[0]}({row[1]})]\n" + "\n".join((row[3] or "").splitlines()[:20])
             con.close()
-            if row:
-                lines = [l for l in (row[3] or "").splitlines() if l.strip()][:30]
-                return f"[Source: man_kb.duckdb — {row[0]}({row[1]}) from {row[2]}]\n" + "\n".join(lines)
 
-    return search_summaries(query)
+    if intent == "error_lookup":
+        m = re.search(r"(\d+)", q)
+        if m:
+            con = duckdb.connect(str(DATA_DIR / "error_codes.duckdb"), read_only=True)
+            rows = con.execute("SELECT domain, code, name, description FROM error_codes WHERE code = ?", (int(m.group(1)),)).fetchall()
+            con.close()
+            if rows:
+                return f"[LUIS: error_lookup]\n" + "\n".join(f"[{d}] {c} ({n}): {desc}" for d, c, n, desc in rows)
 
+    if intent == "port_lookup":
+        m = re.search(r"(\d+)", q)
+        if m:
+            con = duckdb.connect(str(DUCK_DIR / "reference_kb.duckdb"), read_only=True)
+            rows = con.execute("SELECT service, port, protocol, description FROM iana_ports WHERE port = ? LIMIT 10", (m.group(1),)).fetchall()
+            con.close()
+            if rows:
+                return f"[LUIS: port_lookup]\n" + "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
 
-def search_summaries(query: str, top_k: int = 5) -> str:
-    from rank_bm25 import BM25Okapi
-
-    sum_dir = DUCK_DIR / "summaries"
-    docs, paths = [], []
-    for p in sum_dir.rglob("*.md"):
-        text = p.read_text(encoding="utf-8", errors="replace")
-        docs.append(re.findall(r"[a-z0-9_]+", text.lower()))
-        paths.append(p)
-    if not docs:
-        return "No summaries found in duck4ai/summaries/."
-
-    bm25 = BM25Okapi(docs)
-    tokens = re.findall(r"[a-z0-9_]+", query.lower())
-    scores = bm25.get_scores(tokens)
-    ranked = sorted(zip(scores, paths), key=lambda x: x[0], reverse=True)[:top_k]
-    hits = [(s, p) for s, p in ranked if s > 0]
-    if not hits:
-        return "No matching summaries found."
-
-    out = ["[Source: duck4ai/summaries/ (BM25)]"]
-    for score, p in hits:
-        snippet = "\n  ".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:6])
-        out.append(f"- **{p.relative_to(DUCK_DIR)}** (score={score:.2f})\n  {snippet}")
-    return "\n".join(out)
+    return f"[LUIS: {intent} -> QnA]\n" + QNA.query(query)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Deterministic Q&A chat over duck4ai/.")
-    ap.add_argument("query", nargs="*", help="Question to ask (omit for interactive mode)")
+    ap = argparse.ArgumentParser(description="chat4ai: LUIS + QnA Maker over duck4ai/.")
+    ap.add_argument("query", nargs="*", help="Question to ask")
     args = ap.parse_args()
-
     if args.query:
         print(answer_query(" ".join(args.query)))
         return
-
-    print("chat4ai (deterministic Q&A). Type 'exit' to quit.")
+    print("chat4ai (LUIS + QnA). Type 'exit' to quit.")
     while True:
         try:
             q = input("> ").strip()
