@@ -108,7 +108,15 @@ def answer_query(query: str) -> str:
                 row = con.execute("SELECT name, section, package, content FROM man_pages WHERE name = ? LIMIT 1", (best[0],)).fetchone()
                 con.close()
                 if row:
-                    return f"[LUIS: man_lookup | {row[0]}({row[1]})]\n" + "\n".join((row[3] or "").splitlines()[:20])
+                    clean = re.sub(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\|[0-9]+m|8;;[^ ]*", "", row[3] or "")
+                    opts = [l.strip() for l in clean.splitlines() if re.match(r"^\s*-[A-Za-z0-9-]", l)]
+                    name_m = re.search(r"(?m)^NAME\s*\n\s*(.+)", clean)
+                    summary = name_m.group(1).strip() if name_m else row[0]
+                    return (
+                        f"[LUIS: man_lookup | {row[0]}({row[1]}) | {row[2]}]\n"
+                        f"Summary: {summary}\n"
+                        f"Options ({len(opts)} found, first 15):\n" + "\n".join(f"  {o}" for o in opts[:15])
+                    )
             con.close()
 
     if intent == "error_lookup":
@@ -151,17 +159,12 @@ def answer_query(query: str) -> str:
                         ).fetchall()
                     ]
                     con.close()
-                    src_file = Path(p)
-                    body = ""
-                    if src_file.exists():
-                        lines = src_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                        body = "\n".join(lines[max(0, s - 1) : min(len(lines), s + 35)])
                     return (
                         f"[LUIS: {intent} | {db.name}]\n"
-                        f"Function: `{n}` in `{p}` (L{s}-L{e})\n"
-                        f"Signature: `{sig}`\n"
-                        f"Calls: {', '.join(callees) or 'none'}\n"
-                        f"--- Source ---\n{body}"
+                        f"Symbol:    {n}\n"
+                        f"Location:  {p} (L{s}-L{e})\n"
+                        f"Signature: {sig}\n"
+                        f"Calls:     {', '.join(callees) or 'none'}"
                     )
             con.close()
 
