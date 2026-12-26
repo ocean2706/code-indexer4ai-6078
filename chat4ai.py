@@ -68,7 +68,34 @@ def answer_query(query: str) -> str:
         if rows:
             return "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
 
-    return "No deterministic match found. Try asking about package diffs, error codes, ports, or symbols."
+    return search_summaries(query)
+
+
+def search_summaries(query: str, top_k: int = 5) -> str:
+    from rank_bm25 import BM25Okapi
+
+    sum_dir = DUCK_DIR / "summaries"
+    docs, paths = [], []
+    for p in sum_dir.rglob("*.md"):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        docs.append(re.findall(r"[a-z0-9_]+", text.lower()))
+        paths.append(p)
+    if not docs:
+        return "No summaries found in duck4ai/summaries/."
+
+    bm25 = BM25Okapi(docs)
+    tokens = re.findall(r"[a-z0-9_]+", query.lower())
+    scores = bm25.get_scores(tokens)
+    ranked = sorted(zip(scores, paths), key=lambda x: x[0], reverse=True)[:top_k]
+    hits = [(s, p) for s, p in ranked if s > 0]
+    if not hits:
+        return "No matching summaries found."
+
+    out = ["[Source: duck4ai/summaries/ (BM25)]"]
+    for score, p in hits:
+        snippet = "\n  ".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:6])
+        out.append(f"- **{p.relative_to(DUCK_DIR)}** (score={score:.2f})\n  {snippet}")
+    return "\n".join(out)
 
 
 def main():
