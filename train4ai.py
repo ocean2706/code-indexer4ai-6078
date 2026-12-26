@@ -47,7 +47,7 @@ def collect_corpus() -> list[tuple[str, str]]:
         for name, sec, pkg, content in con.execute(
             "SELECT name, section, package, content FROM man_pages WHERE section IN ('1','8')"
         ).fetchall():
-            docs.append((f"man:{name}({sec}) [{pkg}]", clean_text(content)[:800]))
+            docs.append((f"man:{name}({sec}) [{pkg}]", clean_text(content)[:3000]))
         con.close()
 
     for db in sorted(DUCK_DIR.glob("*_kb.duckdb")):
