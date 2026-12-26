@@ -26,11 +26,19 @@ def vector_bm25_search(query: str, top_k: int = 3) -> str:
     if b_scores.max() > 0:
         b_scores = b_scores / b_scores.max()
     combined = 0.5 * v_scores + 0.5 * b_scores
+    q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower())) - {"how", "to", "in", "a", "the", "os", "do", "i"}
     top_idx = combined.argsort()[::-1][:top_k]
-    return "\n\n".join(
-        f"[{IDX['sources'][i]} | score={combined[i]:.2f}]\n" + "\n".join(IDX["texts"][i].splitlines()[:8])
-        for i in top_idx
-    )
+    results = []
+    for i in top_idx:
+        lines = IDX["texts"][i].splitlines()
+        matched = [
+            f"{lines[j]}\n{lines[j+1] if j+1 < len(lines) else ''}".strip()
+            for j, l in enumerate(lines)
+            if any(t in l.lower() for t in q_tokens)
+        ]
+        snippet = "\n".join(matched[:3]) if matched else "\n".join(lines[:6])
+        results.append(f"[{IDX['sources'][i]} | score={combined[i]:.2f}]\n{snippet}")
+    return "\n\n".join(results)
 
 
 def answer_query(query: str) -> str:
