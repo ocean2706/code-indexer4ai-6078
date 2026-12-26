@@ -13,6 +13,8 @@ BUILD_FILENAMES = {
     "Kbuild": "kbuild",
     "Kconfig": "kconfig",
     "pom.xml": "maven",
+    "build.xml": "ant",
+    "ivy.xml": "ivy",
     "build.gradle": "gradle",
     "build.gradle.kts": "gradle",
     "Cargo.toml": "cargo",
@@ -64,6 +66,14 @@ def extract_build_file(base_root: Path, file_path: Path) -> list[tuple[str, str,
             rows.append((rel, tool, "artifact", m.group(1).strip()))
         for m in re.finditer(r"<module>([^<]+)</module>", text):
             rows.append((rel, tool, "module", m.group(1).strip()))
+    elif tool == "ant":
+        for m in re.finditer(r"<target\s+[^>]*name=[\"']([^\"']+)[\"']", text):
+            rows.append((rel, tool, "target", m.group(1).strip()))
+        for m in re.finditer(r"<taskdef\s+[^>]*name=[\"']([^\"']+)[\"']", text):
+            rows.append((rel, tool, "taskdef", m.group(1).strip()))
+    elif tool == "ivy":
+        for m in re.finditer(r"<dependency\s+[^>]*name=[\"']([^\"']+)[\"']", text):
+            rows.append((rel, tool, "dep", m.group(1).strip()))
     elif tool in ("cargo", "python"):
         for m in re.finditer(r"(?m)^([A-Za-z0-9_-]+)\s*=", text):
             rows.append((rel, tool, "key_or_dep", m.group(1).strip()))
