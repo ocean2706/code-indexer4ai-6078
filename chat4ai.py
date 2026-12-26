@@ -30,6 +30,9 @@ INTENT_TRAINING = [
     ("explain ventoy_get_disk_guid", "qna_search"),
     ("how does guacamole protocol work", "qna_search"),
     ("summarize grub2_kb", "qna_search"),
+    ("what is bash", "define_lookup"),
+    ("what is tar", "define_lookup"),
+    ("what is nginx", "define_lookup"),
 ]
 
 
@@ -136,6 +139,28 @@ def answer_query(query: str) -> str:
             con.close()
             if rows:
                 return f"[LUIS: port_lookup]\n" + "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
+
+    if intent == "define_lookup":
+        tokens = [t for t in re.findall(r"[a-z0-9._-]+", q) if t not in {"what", "is", "are", "a", "an", "the"}]
+        if tokens:
+            term = tokens[-1]
+            parts = [f"[LUIS: define_lookup | {term}]"]
+            if (DUCK_DIR / "man_kb.duckdb").exists():
+                con = duckdb.connect(str(DUCK_DIR / "man_kb.duckdb"), read_only=True)
+                row = con.execute("SELECT name, section, package, content FROM man_pages WHERE name = ? AND section IN ('1','8') LIMIT 1", (term,)).fetchone()
+                con.close()
+                if row:
+                    clean = re.sub(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\|[0-9]+m|8;;[^ ]*", "", row[3] or "")
+                    m = re.search(r"(?m)^NAME\s*\n\s*(.+)", clean)
+                    parts.append(f"Man ({row[0]}({row[1]}), {row[2]}): {m.group(1).strip() if m else row[0]}")
+            for pkg_db in sorted(DUCK_DIR.glob("*.pkginfo.duckdb"))[:1]:
+                con = duckdb.connect(str(pkg_db), read_only=True)
+                prow = con.execute("SELECT name, version, summary FROM packages WHERE name = ? LIMIT 1", (term,)).fetchone()
+                con.close()
+                if prow:
+                    parts.append(f"Package ({pkg_db.stem}): {prow[0]} {prow[1]} — {prow[2]}")
+            if len(parts) > 1:
+                return "\n".join(parts)
 
     # Code symbol / function lookup across *_kb.duckdb
     for tok in re.findall(r"[a-zA-Z0-9_]{3,}", query):
