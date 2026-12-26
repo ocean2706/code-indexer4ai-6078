@@ -31,6 +31,8 @@ def vector_bm25_search(query: str, top_k: int = 3) -> str:
     top_idx = combined.argsort()[::-1][:15]
     passages = [{"id": int(i), "text": IDX["texts"][i], "meta": {"src": IDX["sources"][i]}} for i in top_idx]
     reranked = [r for r in RANKER.rerank(RerankRequest(query=query, passages=passages)) if r["score"] >= 0.45][:top_k]
+    if not reranked:
+        reranked = RANKER.rerank(RerankRequest(query=query, passages=passages))[:top_k]
 
     q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower())) - {"how", "to", "in", "a", "the", "os", "do", "i"}
     results = []
