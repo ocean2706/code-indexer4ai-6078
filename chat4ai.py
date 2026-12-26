@@ -8,6 +8,7 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+from flashrank import Ranker, RerankRequest
 from sklearn.preprocessing import normalize
 
 DUCK_DIR = Path("duck4ai")
@@ -17,6 +18,7 @@ with (DUCK_DIR / "ai_index.pkl").open("rb") as f:
     IDX = pickle.load(f)
 with (DUCK_DIR / "luis_model.pkl").open("rb") as f:
     LUIS = pickle.load(f)
+RANKER = Ranker(cache_dir=str(DATA_DIR / "flashrank"))
 
 
 def vector_bm25_search(query: str, top_k: int = 3) -> str:
@@ -26,18 +28,21 @@ def vector_bm25_search(query: str, top_k: int = 3) -> str:
     if b_scores.max() > 0:
         b_scores = b_scores / b_scores.max()
     combined = 0.5 * v_scores + 0.5 * b_scores
+    top_idx = combined.argsort()[::-1][:15]
+    passages = [{"id": int(i), "text": IDX["texts"][i], "meta": {"src": IDX["sources"][i]}} for i in top_idx]
+    reranked = RANKER.rerank(RerankRequest(query=query, passages=passages))[:top_k]
+
     q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower())) - {"how", "to", "in", "a", "the", "os", "do", "i"}
-    top_idx = combined.argsort()[::-1][:top_k]
     results = []
-    for i in top_idx:
-        lines = IDX["texts"][i].splitlines()
+    for item in reranked:
+        lines = item["text"].splitlines()
         matched = [
             f"{lines[j]}\n{lines[j+1] if j+1 < len(lines) else ''}".strip()
             for j, l in enumerate(lines)
             if any(t in l.lower() for t in q_tokens)
         ]
         snippet = "\n".join(matched[:3]) if matched else "\n".join(lines[:6])
-        results.append(f"[{IDX['sources'][i]} | score={combined[i]:.2f}]\n{snippet}")
+        results.append(f"[{item['meta']['src']} | rerank={item['score']:.2f}]\n{snippet}")
     return "\n\n".join(results)
 
 
