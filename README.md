@@ -9,5 +9,6 @@ Modular codebase, build-system, and documentation indexer powered by **Tree-sitt
 
 ## Structure
 - `inde4ai.py` — Main modular codebase & documentation indexer
+- `man4ai.py` — Fedora RPM man-page DuckDB indexer
 - `extractors/c_extractor.py` — Tree-sitter C/H AST extractor
-- `index_man.py` — Fedora RPM man-page DuckDB indexer
+- `extractors/man_extractor.py` — RPM man-page discovery & renderer
