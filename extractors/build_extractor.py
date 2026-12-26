@@ -1,5 +1,6 @@
 """Build-system metadata extractor (Autoconf, Maven, Gradle, Cargo, CMake, Meson, AOSP, Mozilla, Kernel, BSD, Bazel, Nix, Python, Node, Go)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -31,6 +32,15 @@ BUILD_FILENAMES = {
     "pyproject.toml": "python",
     "setup.py": "python",
     "package.json": "npm",
+    "pnpm-workspace.yaml": "pnpm",
+    "turbo.json": "turborepo",
+    "next.config.js": "nextjs",
+    "next.config.mjs": "nextjs",
+    "next.config.ts": "nextjs",
+    "vite.config.js": "vite",
+    "vite.config.ts": "vite",
+    "webpack.config.js": "webpack",
+    "tsconfig.json": "typescript",
     "go.mod": "gomod",
 }
 
@@ -78,5 +88,15 @@ def extract_build_file(base_root: Path, file_path: Path) -> list[tuple[str, str,
     elif tool == "gomod":
         for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9.\-_/]+)\s+v[0-9]", text):
             rows.append((rel, tool, "dep", m.group(1).strip()))
+    elif tool == "npm":
+        try:
+            pkg = json.loads(text)
+            for section in ("dependencies", "devDependencies", "peerDependencies"):
+                for dep in (pkg.get(section) or {}):
+                    rows.append((rel, tool, section, dep))
+            for script in (pkg.get("scripts") or {}):
+                rows.append((rel, tool, "script", script))
+        except Exception:
+            pass
 
     return rows
