@@ -129,6 +129,25 @@ def answer_query(query: str) -> str:
             if rows:
                 return f"[LUIS: port_lookup]\n" + "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
 
+    # Code symbol / function lookup across *_kb.duckdb
+    for tok in re.findall(r"[a-zA-Z0-9_]{3,}", query):
+        if tok.lower() in {"explain", "what", "where", "how", "does", "work", "the", "and", "for"}:
+            continue
+        for db in sorted(DUCK_DIR.glob("*_kb.duckdb")):
+            con = duckdb.connect(str(db), read_only=True)
+            tables = [r[0] for r in con.execute("SHOW TABLES").fetchall()]
+            if "c_functions" in tables:
+                rows = con.execute(
+                    "SELECT path, name, signature, start_line, end_line FROM c_functions WHERE name ILIKE ? LIMIT 5",
+                    (f"%{tok}%",),
+                ).fetchall()
+                if rows:
+                    con.close()
+                    return f"[LUIS: {intent} | {db.name}]\n" + "\n".join(
+                        f"- `{n}` in `{p}` (L{s}-L{e}): `{sig}`" for p, n, sig, s, e in rows
+                    )
+            con.close()
+
     return f"[LUIS: {intent} -> QnA]\n" + QNA.query(query)
 
 
