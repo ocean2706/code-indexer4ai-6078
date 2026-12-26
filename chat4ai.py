@@ -142,9 +142,26 @@ def answer_query(query: str) -> str:
                     (f"%{tok}%",),
                 ).fetchall()
                 if rows:
+                    p, n, sig, s, e = rows[0]
+                    callees = [
+                        r[0]
+                        for r in con.execute(
+                            "SELECT DISTINCT callee_name FROM c_calls WHERE caller_path = ? AND caller_func = ? LIMIT 15",
+                            (p, n),
+                        ).fetchall()
+                    ]
                     con.close()
-                    return f"[LUIS: {intent} | {db.name}]\n" + "\n".join(
-                        f"- `{n}` in `{p}` (L{s}-L{e}): `{sig}`" for p, n, sig, s, e in rows
+                    src_file = Path(p)
+                    body = ""
+                    if src_file.exists():
+                        lines = src_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                        body = "\n".join(lines[max(0, s - 1) : min(len(lines), s + 35)])
+                    return (
+                        f"[LUIS: {intent} | {db.name}]\n"
+                        f"Function: `{n}` in `{p}` (L{s}-L{e})\n"
+                        f"Signature: `{sig}`\n"
+                        f"Calls: {', '.join(callees) or 'none'}\n"
+                        f"--- Source ---\n{body}"
                     )
             con.close()
 
