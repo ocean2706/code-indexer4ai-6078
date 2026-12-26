@@ -37,7 +37,7 @@ def vector_bm25_search(query: str, top_k: int = 3) -> str:
     for item in reranked:
         lines = item["text"].splitlines()
         matched = [
-            f"{lines[j]}\n{lines[j+1] if j+1 < len(lines) else ''}".strip()
+            f"{lines[j]}\n{next((lines[k] for k in range(j+1, min(len(lines), j+4)) if lines[k].strip()), '')}".strip()
             for j, l in enumerate(lines)
             if any(t in l.lower() for t in q_tokens)
         ]
