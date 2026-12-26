@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""chat4ai — Trained LUIS + LSA Vector/BM25 Hybrid Q&A over duck4ai/."""
+"""chat4ai — 100% Local LUIS + DuckDB FTS (BM25) + FlashRank Q&A over duck4ai/."""
 
 import argparse
 import pickle
@@ -7,29 +7,33 @@ import re
 from pathlib import Path
 
 import duckdb
-import numpy as np
 from flashrank import Ranker, RerankRequest
-from sklearn.preprocessing import normalize
 
 DUCK_DIR = Path("duck4ai")
 DATA_DIR = DUCK_DIR / "additional-ai-data"
 
-with (DUCK_DIR / "ai_index.pkl").open("rb") as f:
-    IDX = pickle.load(f)
 with (DUCK_DIR / "luis_model.pkl").open("rb") as f:
     LUIS = pickle.load(f)
 RANKER = Ranker(cache_dir=str(DATA_DIR / "flashrank"))
 
 
-def vector_bm25_search(query: str, top_k: int = 3) -> str:
-    q_dense = normalize(IDX["svd"].transform(IDX["vec"].transform([query])))
-    v_scores = (IDX["dense"] @ q_dense.T).flatten()
-    b_scores = np.array(IDX["bm25"].get_scores(re.findall(r"[a-z0-9_]+", query.lower())))
-    if b_scores.max() > 0:
-        b_scores = b_scores / b_scores.max()
-    combined = 0.5 * v_scores + 0.5 * b_scores
-    top_idx = combined.argsort()[::-1][:15]
-    passages = [{"id": int(i), "text": IDX["texts"][i], "meta": {"src": IDX["sources"][i]}} for i in top_idx]
+def fts_search(query: str, top_k: int = 3) -> str:
+    passages = []
+    if (DUCK_DIR / "reference_kb.duckdb").exists():
+        con = duckdb.connect(str(DUCK_DIR / "reference_kb.duckdb"), read_only=True)
+        con.execute("LOAD fts;")
+        rows = con.execute(
+            "SELECT platform, name, content, fts_main_tldr_pages.match_bm25(row_id, ?) AS score "
+            "FROM tldr_pages WHERE score IS NOT NULL ORDER BY score DESC LIMIT 15",
+            (query,),
+        ).fetchall()
+        con.close()
+        for idx, (plat, name, content, _) in enumerate(rows):
+            passages.append({"id": idx, "text": content, "meta": {"src": f"tldr:{plat}/{name}"}})
+
+    if not passages:
+        return "No FTS matches found."
+
     reranked = [r for r in RANKER.rerank(RerankRequest(query=query, passages=passages)) if r["score"] >= 0.45][:top_k]
     if not reranked:
         reranked = RANKER.rerank(RerankRequest(query=query, passages=passages))[:top_k]
@@ -89,17 +93,17 @@ def answer_query(query: str) -> str:
             if rows:
                 return "[LUIS: port_lookup]\n" + "\n".join(f"{svc} ({pt}/{proto}): {desc}" for svc, pt, proto, desc in rows)
 
-    return f"[LUIS: {intent} | Vector+BM25]\n" + vector_bm25_search(query)
+    return f"[LUIS: {intent} | DuckDB FTS]\n" + fts_search(query)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="chat4ai: Trained LUIS + Vector/BM25 Q&A.")
+    ap = argparse.ArgumentParser(description="chat4ai: 100% Local LUIS + DuckDB FTS Q&A.")
     ap.add_argument("query", nargs="*", help="Question to ask")
     args = ap.parse_args()
     if args.query:
         print(answer_query(" ".join(args.query)))
         return
-    print("chat4ai (Trained LUIS + Vector/BM25). Type 'exit' to quit.")
+    print("chat4ai (DuckDB FTS + LUIS + FlashRank). Type 'exit' to quit.")
     while True:
         try:
             q = input("> ").strip()
