@@ -3,9 +3,11 @@
 
 import pickle
 import re
+import shutil
 from pathlib import Path
 
 import duckdb
+import tantivy
 from rank_bm25 import BM25Okapi
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -85,7 +87,24 @@ def main():
     with (DUCK_DIR / "luis_model.pkl").open("wb") as f:
         pickle.dump({"vec": luis_vec, "clf": clf}, f)
 
-    print(f"Saved duck4ai/ai_index.pkl ({len(texts)} docs, 128-d LSA) and duck4ai/luis_model.pkl")
+    # Build local Tantivy full-text index
+    t_dir = DUCK_DIR / "tantivy_idx"
+    if t_dir.exists():
+        shutil.rmtree(t_dir)
+    t_dir.mkdir(parents=True, exist_ok=True)
+    schema = (
+        tantivy.SchemaBuilder()
+        .add_text_field("source", stored=True)
+        .add_text_field("body", stored=True)
+        .build()
+    )
+    t_idx = tantivy.Index(schema, path=str(t_dir))
+    writer = t_idx.writer()
+    for src, txt in corpus:
+        writer.add_document(tantivy.Document(source=src, body=txt))
+    writer.commit()
+
+    print(f"Saved duck4ai/ai_index.pkl, duck4ai/luis_model.pkl, and duck4ai/tantivy_idx/ ({len(texts)} docs)")
 
 
 if __name__ == "__main__":
