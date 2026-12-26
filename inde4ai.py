@@ -7,7 +7,7 @@ from pathlib import Path
 
 import duckdb
 
-from extractors import extract_c_file
+from extractors import BUILD_FILENAMES, extract_build_file, extract_c_file
 
 EXT_CATEGORIES = {
     ".c": "c",
@@ -55,8 +55,9 @@ def main():
     con.execute("CREATE TABLE c_types (path VARCHAR, kind VARCHAR, name VARCHAR, start_line INTEGER, end_line INTEGER)")
     con.execute("CREATE TABLE c_calls (caller_path VARCHAR, caller_func VARCHAR, caller_line INTEGER, callee_name VARCHAR, call_line INTEGER)")
     con.execute("CREATE TABLE c_exports (path VARCHAR, export_type VARCHAR, symbol VARCHAR)")
+    con.execute("CREATE TABLE build_deps (path VARCHAR, tool VARCHAR, kind VARCHAR, name VARCHAR)")
 
-    file_rows, func_rows, type_rows, call_rows = [], [], [], []
+    file_rows, func_rows, type_rows, call_rows, build_rows = [], [], [], [], []
     for src_arg in args.src:
         src_root = Path(src_arg).resolve()
         if not src_root.exists():
@@ -67,9 +68,11 @@ def main():
             for f in files:
                 p = Path(root) / f
                 ext = p.suffix.lower()
-                category = EXT_CATEGORIES.get(ext) or ("build" if f in ("Makefile", "CMakeLists.txt", "Dockerfile") else None)
+                category = EXT_CATEGORIES.get(ext) or ("build" if f in BUILD_FILENAMES or f == "Dockerfile" else None)
                 if not category:
                     continue
+                if f in BUILD_FILENAMES:
+                    build_rows.extend(extract_build_file(base_root, p))
                 if ext in (".c", ".h"):
                     rel, sz, lines, funcs, types, calls = extract_c_file(base_root, p)
                     func_rows.extend(funcs)
@@ -86,8 +89,9 @@ def main():
     con.executemany("INSERT INTO c_functions VALUES (?, ?, ?, ?, ?)", func_rows)
     con.executemany("INSERT INTO c_types VALUES (?, ?, ?, ?, ?)", type_rows)
     con.executemany("INSERT INTO c_calls VALUES (?, ?, ?, ?, ?)", call_rows)
+    con.executemany("INSERT INTO build_deps VALUES (?, ?, ?, ?)", build_rows)
     con.close()
-    print(f"Indexed {len(file_rows)} files, {len(func_rows)} C functions, {len(type_rows)} C types, {len(call_rows)} C calls -> {out_db}")
+    print(f"Indexed {len(file_rows)} files, {len(func_rows)} C functions, {len(type_rows)} C types, {len(call_rows)} C calls, {len(build_rows)} build deps -> {out_db}")
 
 
 if __name__ == "__main__":
