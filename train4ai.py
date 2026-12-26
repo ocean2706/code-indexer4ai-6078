@@ -55,9 +55,27 @@ def collect_corpus() -> list[tuple[str, str]]:
     for db in sorted(DUCK_DIR.glob("*_kb.duckdb")):
         con = duckdb.connect(str(db), read_only=True)
         tables = [r[0] for r in con.execute("SHOW TABLES").fetchall()]
+        if "files" in tables:
+            dirs: dict[str, set[str]] = {}
+            for (p,) in con.execute("SELECT path FROM files").fetchall():
+                parts = p.split("/")
+                if len(parts) >= 3:
+                    parent = "/".join(parts[:2])
+                    dirs.setdefault(parent, set()).add(parts[2])
+            for parent, subs in dirs.items():
+                docs.append((f"dir:{db.stem}:{parent}", f"Directory {parent} subdirectories: {', '.join(sorted(subs)[:40])}"))
         if "c_functions" in tables:
             for p, name, sig, s, e in con.execute("SELECT path, name, signature, start_line, end_line FROM c_functions").fetchall():
                 docs.append((f"code:{db.stem}:{name} ({p}:L{s}-L{e})", f"{name} {sig} {p}"))
+        if "c_types" in tables:
+            for p, kind, name, s, e in con.execute("SELECT path, kind, name, start_line, end_line FROM c_types").fetchall():
+                docs.append((f"type:{db.stem}:{name} ({p}:L{s}-L{e})", f"{kind} {name} in {p}"))
+        con.close()
+
+    if (DUCK_DIR / "git_history.duckdb").exists():
+        con = duckdb.connect(str(DUCK_DIR / "git_history.duckdb"), read_only=True)
+        for repo, h, date, msg in con.execute("SELECT repo, hash, date, message FROM commits").fetchall():
+            docs.append((f"git:{repo}:{h[:7]}", f"{repo} commit {date}: {msg}"))
         con.close()
 
     return docs
